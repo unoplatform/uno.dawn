@@ -19,6 +19,7 @@ if [ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
 	git -C "$src" fetch -q --depth 1 origin "$commit"
 	git -C "$src" checkout -q --force FETCH_HEAD
 fi
+python3 "$here/patch.py" "$src"
 
 # The lowest Android version an Uno app supports (Uno.Sdk's SupportedOSPlatformVersion), as in link-android.sh.
 api=24

@@ -1,0 +1,103 @@
+diff --git a/src/dawn/native/CacheRequest.h b/src/dawn/native/CacheRequest.h
+index 7fc1671b1..a3ad3139d 100644
+--- a/src/dawn/native/CacheRequest.h
++++ b/src/dawn/native/CacheRequest.h
+@@ -32,6 +32,7 @@
+ #include <string>
+ #include <utility>
+ 
++#include "dawn/dawn_version.h"
+ #include "src/dawn/common/Compiler.h"
+ #include "src/dawn/native/Blob.h"
+ #include "src/dawn/native/BlobCache.h"
+@@ -92,7 +93,10 @@ class CacheRequestImpl {
+ 
+     // Create a CacheKey from the request type and all members
+     CacheKey CreateCacheKey(const DeviceBase* device) const {
+-        CacheKey key = device->GetCacheKey();
++        // Uno: CacheMissFn depends on nothing but the request (see the static_assert in LoadOrRun), so the key leaves out
++        // the device: a result made on one GPU also serves the others. The Dawn version stays, for ValidateCacheKey().
++        CacheKey key;
++        StreamIn(&key, kDawnVersion);
+         StreamIn(&key, Request::kName);
+         static_cast<const Request*>(this)->VisitAll(
+             [&](const auto&... members) { StreamIn(&key, members...); });
+diff --git a/src/dawn/native/d3d12/ShaderModuleD3D12.cpp b/src/dawn/native/d3d12/ShaderModuleD3D12.cpp
+index a6686caaf..ad8b18661 100644
+--- a/src/dawn/native/d3d12/ShaderModuleD3D12.cpp
++++ b/src/dawn/native/d3d12/ShaderModuleD3D12.cpp
+@@ -144,6 +144,8 @@ ResultOrError<d3d::CompiledShader> ShaderModule::Compile(
+         req.bytecode.dxcShaderProfile = device->GetDxcShaderProfiles()[stage];
+     } else {
+         req.bytecode.compiler = d3d::Compiler::FXC;
++        // Uno: FXC compiles for 5.1 whatever the device supports, and the cache key should say so.
++        req.hlsl.shaderModel = 51;
+         req.bytecode.d3dCompile =
+             UnsafeUnserializedValue(pD3DCompile{device->GetFunctions()->d3dCompile});
+         switch (stage) {
+@@ -351,8 +353,11 @@ ResultOrError<d3d::CompiledShader> ShaderModule::Compile(
+     req.hlsl.limits = LimitsForCompilationRequest::Create(device->GetLimits().v1);
+     req.hlsl.adapterSupportedLimits = UnsafeUnserializedValue(
+         LimitsForCompilationRequest::Create(device->GetAdapter()->GetLimits().v1));
+-    req.hlsl.maxSubgroupSize = device->GetAdapter()->GetPhysicalDevice()->GetSubgroupMaxSize();
+-    req.hlsl.minSubgroupSize = device->GetAdapter()->GetPhysicalDevice()->GetSubgroupMinSize();
++    // Uno: only compute entry points are validated against these; they would make the cache key differ between GPUs.
++    if (stage == SingleShaderStage::Compute) {
++        req.hlsl.maxSubgroupSize = device->GetAdapter()->GetPhysicalDevice()->GetSubgroupMaxSize();
++        req.hlsl.minSubgroupSize = device->GetAdapter()->GetPhysicalDevice()->GetSubgroupMinSize();
++    }
+ 
+     if (device->HasFeature(Feature::SubgroupSizeControl)) {
+         const D3D12DeviceInfo& deviceInfo =
+diff --git a/src/dawn/native/vulkan/ShaderModuleVk.cpp b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+index a3c77c7e0..a37a03a8c 100644
+--- a/src/dawn/native/vulkan/ShaderModuleVk.cpp
++++ b/src/dawn/native/vulkan/ShaderModuleVk.cpp
+@@ -251,9 +251,12 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+     req.usesSubgroupMatrix = in.stage->metadata->usesSubgroupMatrix;
+ 
+     // TODO(464008240): Cleanup the exposing of `EnumerateSubgroupMatrixConfigs` when possible.
+-    req.subgroupMatrixConfig =
+-        ToBackend(GetDevice()->GetPhysicalDevice())
+-            ->EnumerateSubgroupMatrixConfigs(GetDevice()->GetAdapter()->GetTogglesState());
++    // Uno: set only for the shaders it applies to, as below: it would make the cache key differ between GPUs.
++    if (req.usesSubgroupMatrix) {
++        req.subgroupMatrixConfig =
++            ToBackend(GetDevice()->GetPhysicalDevice())
++                ->EnumerateSubgroupMatrixConfigs(GetDevice()->GetAdapter()->GetTogglesState());
++    }
+ 
+     req.tintOptions.entry_point_name = in.stage->entryPoint;
+     req.tintOptions.remapped_entry_point_name = GetDevice()->GetIsolatedEntryPointName();
+@@ -309,10 +312,14 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+     req.tintOptions.extensions.use_demote_to_helper_invocation =
+         GetDevice()->IsToggleEnabled(Toggle::VulkanUseDemoteToHelperInvocationExtension);
+     req.tintOptions.extensions.use_storage_input_output_16 =
++        // Uno: it only changes how f16 is passed between stages, and no shader has any without the feature.
++        !GetDevice()->HasFeature(Feature::ShaderF16) ||
+         GetDevice()->IsToggleEnabled(Toggle::VulkanUseStorageInputOutput16);
+     req.tintOptions.extensions.dot_4x8_packed =
+         GetDevice()->IsToggleEnabled(Toggle::PolyFillPacked4x8DotProduct);
+     req.tintOptions.extensions.use_zero_initialize_workgroup_memory =
++        // Uno: only compute shaders have workgroup memory.
++        in.stage->metadata->stage == SingleShaderStage::Compute &&
+         GetDevice()->IsToggleEnabled(Toggle::VulkanUseZeroInitializeWorkgroupMemoryExtension);
+     req.tintOptions.extensions.use_uniform_buffers =
+         !GetDevice()->IsToggleEnabled(Toggle::DecomposeUniformBuffers);
+@@ -357,9 +364,14 @@ ResultOrError<ShaderModule::ModuleAndSpirv> ShaderModule::GetHandleAndSpirv(
+     req.limits = LimitsForCompilationRequest::Create(GetDevice()->GetLimits().v1);
+     req.adapterSupportedLimits = UnsafeUnserializedValue(
+         LimitsForCompilationRequest::Create(GetDevice()->GetAdapter()->GetLimits().v1));
+-    req.maxSubgroupSize = GetDevice()->GetAdapter()->GetPhysicalDevice()->GetSubgroupMaxSize();
++    // Uno: only compute entry points are validated against these; they would make the cache key differ between GPUs.
++    if (req.stage == SingleShaderStage::Compute) {
++        req.maxSubgroupSize =
++            GetDevice()->GetAdapter()->GetPhysicalDevice()->GetSubgroupMaxSize();
++    }
+ 
+-    if (GetDevice()->HasFeature(Feature::SubgroupSizeControl)) {
++    if (req.stage == SingleShaderStage::Compute &&
++        GetDevice()->HasFeature(Feature::SubgroupSizeControl)) {
+         const auto& subgroupSizeInfo = ToBackend(GetDevice()->GetPhysicalDevice())->GetDeviceInfo();
+         req.minSubgroupSize = subgroupSizeInfo.subgroupSizeControlProperties.minSubgroupSize;
+         req.maxComputeWorkgroupSubgroups =

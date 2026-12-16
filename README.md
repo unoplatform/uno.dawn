@@ -19,11 +19,16 @@ The libraries are built for size, which roughly halves them compared to Dawn's r
 - SPIR-V validation and Tint's SPIR-V reader are left out. Dawn validates the SPIR-V it generates only behind a debug toggle, and the reader serves only SPIR-V shader modules, which WebGPU apps don't create.
 - The code is optimized for size, in one section per function and data item so the linker drops what's unused: `-Os` with ThinLTO and identical-code folding on clang (without ThinLTO for the iOS static libraries, which apps link with their own Xcode), `/O1 /Gy /Gw` on MSVC (whole-program optimization isn't used: the library outgrows what `lib.exe` can hold).
 
+Two small changes to Dawn itself are applied on top of its source ([`build/patches`](build/patches), applied by `build/patch.py`):
+
+- `01-portable-shader-cache`: compiled shaders are cached by what they are compiled from and for, not by the device. A library can then ship the compiled shaders of its pipelines and serve them to Dawn on any GPU through `DawnLibrary.WriteDeviceCache`. Dawn normally hashes the GPU, its driver and every toggle into the key. Some GPUs still get their own key, because Dawn compiles shaders with workarounds for them: `DawnLibrary.ShaderWorkarounds` lists those sets. Driver pipelines keep Dawn's key.
+- `02-worker-threads`: pipelines created asynchronously are spread over up to 4 threads, leaving a core to the app, instead of Dawn's 2.
+
 The package also carries `Uno.Dawn.dll` ([`src/Uno.Dawn`](src/Uno.Dawn)), what a WebGPU binding written against wgpu-native needs to run on Dawn: telling the two libraries apart, creating a Dawn instance (its C++ descriptor laid out for each ABI), and stand-ins for the wgpu-native extensions Dawn lacks, such as `wgpuDevicePoll`. It calls Dawn through the exports of a library handle the caller passes, so it works wherever the caller found the library.
 
 ## Updating Dawn
 
-The Dawn release is pinned in [`dawn.json`](dawn.json): the release tag and its commit. Change both to move to another release; CI builds and packs every platform from them.
+The Dawn release is pinned in [`dawn.json`](dawn.json): the release tag and its commit. Change both to move to another release; CI builds and packs every platform from them. Rebase the patches when `patch.py` reports that one no longer applies, and check that `DawnLibrary.ShaderWorkarounds` still matches the toggles Dawn's D3D12 backend sets by vendor.
 
 ## Building locally
 

@@ -25,6 +25,7 @@ public static unsafe class DawnLibrary
 
 	private const uint DawnInstanceDescriptorSType = 0x00050006;
 	private const uint DawnTogglesDescriptorSType = 0x0005000A;
+	private const uint DawnCacheDeviceDescriptorSType = 0x00050007;
 	private const uint TimedWaitAnyInstanceFeature = 0x00000001;
 	private const uint CallbackModeAllowProcessEvents = 0x00000002;
 	private const int BackendValidationDisabled = 2;
@@ -85,6 +86,80 @@ public static unsafe class DawnLibrary
 			SType = DawnTogglesDescriptorSType,
 			DisabledToggleCount = 1,
 			DisabledToggles = DisabledToggles,
+		};
+	}
+
+	/// <summary>
+	/// The sets of workarounds Dawn turns on for some GPUs and that take part in how it compiles shaders, each to pass to
+	/// <see cref="WriteDeviceToggles"/>. Compiling under every one of them gives a set of shaders that covers every GPU
+	/// (see <see cref="WriteDeviceCache"/>).
+	/// </summary>
+	/// <remarks>
+	/// From <c>PhysicalDevice::SetupBackendDeviceToggles</c> in Dawn's D3D12 backend, with FXC: the toggles it sets by vendor
+	/// and that <c>ShaderModule::Compile</c> reads. Other backends vary with driver features instead, so theirs is only the
+	/// default set. Check both when updating Dawn.
+	/// </remarks>
+	public static IReadOnlyList<IReadOnlyList<string>> ShaderWorkarounds { get; } = OperatingSystem.IsWindows()
+		? [
+			[],   // NVIDIA, Qualcomm, WARP
+			["d3d12_polyfill_reflect_vec2_f32"],   // Intel
+			["d3d12_polyfill_reflect_vec2_f32", "d3d12_decompose_workgroup_access"],   // Intel Gen12 and Xe
+			["collapse_subgroup_min_max"],   // AMD
+		]
+		: [[]];
+
+	/// <summary>Size of the descriptor <see cref="WriteDeviceToggles"/> writes.</summary>
+	public static int DeviceTogglesSize => sizeof(TogglesDescriptor);
+
+	/// <summary>
+	/// Writes a <c>WGPUDawnTogglesDescriptor</c> that turns <paramref name="toggles"/> on, to chain onto a device descriptor in
+	/// front of <paramref name="next"/>. <paramref name="destination"/> must hold <see cref="DeviceTogglesSize"/> bytes and
+	/// outlive the request.
+	/// </summary>
+	public static void WriteDeviceToggles(nint destination, nint next, IReadOnlyList<string> toggles)
+	{
+		*(TogglesDescriptor*)destination = new TogglesDescriptor
+		{
+			Next = next,
+			SType = DawnTogglesDescriptorSType,
+			EnabledToggleCount = (nuint)toggles.Count,
+			EnabledToggles = StringList([.. toggles]),
+		};
+	}
+
+	/// <summary>Size of the descriptor <see cref="WriteDeviceCache"/> writes.</summary>
+	public static int DeviceCacheSize => sizeof(CacheDeviceDescriptor);
+
+	/// <summary>
+	/// Writes a <c>WGPUDawnCacheDeviceDescriptor</c> to chain onto a device descriptor, in front of <paramref name="next"/>:
+	/// Dawn then asks <paramref name="load"/> for a compiled shader or pipeline before compiling it, and hands a new one to
+	/// <paramref name="store"/>. <paramref name="destination"/> must hold <see cref="DeviceCacheSize"/> bytes and outlive the
+	/// request, and the functions the device; Dawn calls them from its worker threads too.
+	/// </summary>
+	/// <param name="destination">Where to write the descriptor.</param>
+	/// <param name="next">The rest of the device descriptor's chain, or 0.</param>
+	/// <param name="load">
+	/// <c>size_t (*)(const void* key, size_t keySize, void* value, size_t valueSize, void* userdata)</c>, cdecl. Returns the
+	/// value's size, or 0 when there is none, and copies it when <c>value</c> isn't null and <c>valueSize</c> is enough.
+	/// </param>
+	/// <param name="store">
+	/// <c>void (*)(const void* key, size_t keySize, const void* value, size_t valueSize, void* userdata)</c>, cdecl, or 0.
+	/// </param>
+	/// <param name="userdata">Passed to both functions.</param>
+	/// <remarks>
+	/// This package's Dawn keys compiled shaders by what they are compiled from and for, not by the device, so those made on
+	/// one GPU also serve the others (see build/patches). Driver pipelines stay tied to their device and driver.
+	/// </remarks>
+	public static void WriteDeviceCache(nint destination, nint next, nint load, nint store, nint userdata)
+	{
+		*(CacheDeviceDescriptor*)destination = new CacheDeviceDescriptor
+		{
+			Next = next,
+			SType = DawnCacheDeviceDescriptorSType,
+			IsolationKey = new StringView { Length = nuint.MaxValue },   // WGPU_STRING_VIEW_INIT: none
+			Load = load,
+			Store = store,
+			Userdata = userdata,
 		};
 	}
 
@@ -301,5 +376,28 @@ public static unsafe class DawnLibrary
 		public nint EnabledToggles;
 		public nuint DisabledToggleCount;
 		public nint DisabledToggles;
+	}
+
+	[StructLayout(LayoutKind.Sequential)]
+	private struct CacheDataCallbackInfo
+	{
+		public nint NextInChain;
+		public nint Callback;
+		public nint Userdata1;
+		public nint Userdata2;
+	}
+
+	// WGPUDawnCacheDeviceDescriptor (dawn/webgpu.h).
+	[StructLayout(LayoutKind.Sequential)]
+	private struct CacheDeviceDescriptor
+	{
+		public nint Next;
+		public uint SType;
+		public StringView IsolationKey;
+		public nint Load;
+		public nint Store;
+		public nint Userdata;
+		public CacheDataCallbackInfo LoadCallbackInfo;
+		public CacheDataCallbackInfo StoreCallbackInfo;
 	}
 }

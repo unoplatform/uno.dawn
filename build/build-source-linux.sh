@@ -21,6 +21,7 @@ if [ "$(git -C "$src" rev-parse HEAD 2>/dev/null)" != "$commit" ]; then
 	git -C "$src" fetch -q --depth 1 origin "$commit"
 	git -C "$src" checkout -q --force FETCH_HEAD
 fi
+python3 "$here/patch.py" "$src"
 
 build="$src/out/linux-$arch"
 size_flags="-Os -ffunction-sections -fdata-sections -flto=thin -DNDEBUG"
