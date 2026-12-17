@@ -19,6 +19,8 @@ if ((git -C $Source rev-parse HEAD 2>$null) -ne $version.commit) {
 	git -C $Source fetch --depth 1 origin $version.commit
 	git -C $Source checkout --force FETCH_HEAD
 }
+python (Join-Path $PSScriptRoot 'patch.py') $Source
+if ($LASTEXITCODE -ne 0) { throw "patching failed ($LASTEXITCODE)" }
 
 $cmake = (Get-Command cmake -ErrorAction SilentlyContinue).Source
 if (-not $cmake) {

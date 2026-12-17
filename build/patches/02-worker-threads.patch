@@ -1,0 +1,25 @@
+diff --git a/src/dawn/platform/DawnPlatform.cpp b/src/dawn/platform/DawnPlatform.cpp
+index f64599fdb..3516696f2 100644
+--- a/src/dawn/platform/DawnPlatform.cpp
++++ b/src/dawn/platform/DawnPlatform.cpp
+@@ -27,7 +27,9 @@
+ 
+ #include "dawn/platform/DawnPlatform.h"
+ 
++#include <algorithm>
+ #include <memory>
++#include <thread>
+ 
+ #include "src/dawn/platform/WorkerThread.h"
+ #include "src/utils/assert.h"
+@@ -88,7 +90,9 @@ dawn::platform::CachingInterface* Platform::GetCachingInterface() {
+ }
+ 
+ std::unique_ptr<dawn::platform::WorkerTaskPool> Platform::CreateWorkerTaskPool() {
+-    return std::make_unique<AsyncWorkerThreadPool>();
++    // Uno: the pool creates pipelines, and an app waits for its first ones before it can draw. One core is left to it.
++    const uint32_t cores = std::thread::hardware_concurrency();
++    return std::make_unique<AsyncWorkerThreadPool>(std::clamp(cores, 3u, 5u) - 1);
+ }
+ 
+ std::unique_ptr<dawn::platform::JobHandle> WorkerTaskPool::PostWorkerJob(PostWorkerJobCallback cb,
